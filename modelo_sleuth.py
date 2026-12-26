@@ -1,130 +1,176 @@
-"""Dinâmica simplificada de crescimento urbano inspirada no SLEUTH."""
+"""Regras simplificadas de crescimento urbano inspiradas no SLEUTH."""
 
-import numpy as np
+import numpy
 from scipy import ndimage
 
 
-SCENARIOS = {
-    "baseline": {
-        "label": "Base",
-        "road_attraction": 0.15,
-        "terrain_resistance": 0.0,
-        "greenbelt": False,
-    },
-    "roads": {
-        "label": "Atração viária",
-        "road_attraction": 0.90,
-        "terrain_resistance": 0.0,
-        "greenbelt": False,
-    },
-    "terrain": {
-        "label": "Resistência do relevo",
-        "road_attraction": 0.15,
-        "terrain_resistance": 0.85,
-        "greenbelt": False,
-    },
-    "preservation": {
-        "label": "Cinturão verde",
-        "road_attraction": 0.15,
-        "terrain_resistance": 0.0,
-        "greenbelt": True,
-    },
-    "combined": {
-        "label": "Efeitos combinados",
-        "road_attraction": 0.75,
-        "terrain_resistance": 0.65,
-        "greenbelt": True,
-    },
-}
+class ModeloSleuth:
+    """Executa regras de crescimento com parâmetros compartilhados por instância."""
 
-DIFFUSION = 25
-BREED = 35
-SPREAD = 45
-NEIGHBORS = ((-1, 0), (1, 0), (0, -1), (0, 1))
-FOUR_CONNECTED = np.array([[0, 1, 0], [1, 1, 1], [0, 1, 0]], dtype=bool)
+    CENARIOS = {
+        "baseline": {
+            "rotulo": "Base",
+            "atracao_rodoviaria": 0.15,
+            "resistencia_relevo": 0.0,
+            "cinturao_verde": False,
+        },
+        "roads": {
+            "rotulo": "Atração viária",
+            "atracao_rodoviaria": 0.90,
+            "resistencia_relevo": 0.0,
+            "cinturao_verde": False,
+        },
+        "terrain": {
+            "rotulo": "Resistência do relevo",
+            "atracao_rodoviaria": 0.15,
+            "resistencia_relevo": 0.85,
+            "cinturao_verde": False,
+        },
+        "preservation": {
+            "rotulo": "Cinturão verde",
+            "atracao_rodoviaria": 0.15,
+            "resistencia_relevo": 0.0,
+            "cinturao_verde": True,
+        },
+        "combined": {
+            "rotulo": "Efeitos combinados",
+            "atracao_rodoviaria": 0.75,
+            "resistencia_relevo": 0.65,
+            "cinturao_verde": True,
+        },
+    }
 
+    def __init__(
+        instancia,
+        terreno,
+        cenario,
+        semente=42,
+        difusao=25,
+        propagacao=35,
+        expansao=45,
+    ):
+        """Guarda paisagem, cenário, semente e coeficientes de crescimento."""
+        if cenario not in instancia.CENARIOS:
+            raise ValueError(f"Cenário desconhecido: {cenario}")
+        instancia.terreno = terreno
+        instancia.cenario = instancia.CENARIOS[cenario]
+        instancia.semente = semente
+        instancia.difusao = difusao
+        instancia.propagacao = propagacao
+        instancia.expansao = expansao
+        instancia.vizinhos = ((-1, 0), (1, 0), (0, -1), (0, 1))
+        instancia.conectividade = numpy.array(
+            [[0, 1, 0], [1, 1, 1], [0, 1, 0]], dtype=bool
+        )
 
-def _can_grow(y, x, urban, terrain, scenario, rng):
-    if urban[y, x] or (scenario["greenbelt"] and terrain["greenbelt"][y, x]):
-        return False
-    resistance = scenario["terrain_resistance"] * terrain["slope"][y, x]
-    return rng.random() < 1 - resistance
+    def simular(instancia, anos=20):
+        """Gera o mapa urbano do ano inicial até o último passo simulado."""
+        if anos < 1:
+            raise ValueError("anos deve ser pelo menos 1.")
+        gerador = numpy.random.default_rng(instancia.semente)
+        urbano = instancia.terreno["urbano_inicial"].copy()
+        historico = [urbano.copy()]
 
+        for _ in range(anos):
+            tentativas_difusao = max(1, round(instancia.difusao / 25))
+            for _ in range(tentativas_difusao):
+                centro = instancia._adicionar_celula_aleatoria(urbano, gerador)
+                if centro is not None and gerador.random() < instancia.propagacao / 100:
+                    coordenada_y, coordenada_x = centro
+                    vizinhos = [
+                        (coordenada_y + deslocamento_y, coordenada_x + deslocamento_x)
+                        for deslocamento_y, deslocamento_x in instancia.vizinhos
+                        if 0
+                        <= coordenada_y + deslocamento_y
+                        < urbano.shape[0]
+                        and 0
+                        <= coordenada_x + deslocamento_x
+                        < urbano.shape[1]
+                    ]
+                    gerador.shuffle(vizinhos)
+                    for vizinho_y, vizinho_x in vizinhos:
+                        if instancia._pode_crescer(
+                            vizinho_y, vizinho_x, urbano, gerador
+                        ):
+                            urbano[vizinho_y, vizinho_x] = True
+                            break
 
-def _add_random_valid_cell(urban, terrain, scenario, rng):
-    available = ~urban
-    if scenario["greenbelt"]:
-        available &= ~terrain["greenbelt"]
-    candidates = np.argwhere(available)
-    if not len(candidates):
+            instancia._expandir_borda(urbano, gerador)
+            instancia._expandir_estradas(urbano, gerador)
+            historico.append(urbano.copy())
+
+        return historico
+
+    def _pode_crescer(instancia, coordenada_y, coordenada_x, urbano, gerador):
+        """Avalia se uma célula pode urbanizar considerando restrições do cenário."""
+        if urbano[coordenada_y, coordenada_x] or (
+            instancia.cenario["cinturao_verde"]
+            and instancia.terreno["cinturao_verde"][coordenada_y, coordenada_x]
+        ):
+            return False
+        resistencia = (
+            instancia.cenario["resistencia_relevo"]
+            * instancia.terreno["declividade"][coordenada_y, coordenada_x]
+        )
+        return gerador.random() < 1 - resistencia
+
+    def _adicionar_celula_aleatoria(instancia, urbano, gerador):
+        """Escolhe e urbaniza uma célula não ocupada que passe pelas restrições."""
+        disponiveis = ~urbano
+        if instancia.cenario["cinturao_verde"]:
+            disponiveis &= ~instancia.terreno["cinturao_verde"]
+        candidatas = numpy.argwhere(disponiveis)
+        if not len(candidatas):
+            return None
+
+        for indice in gerador.permutation(len(candidatas)):
+            coordenada_y, coordenada_x = candidatas[indice]
+            if instancia._pode_crescer(
+                coordenada_y, coordenada_x, urbano, gerador
+            ):
+                urbano[coordenada_y, coordenada_x] = True
+                return int(coordenada_y), int(coordenada_x)
         return None
 
-    order = rng.permutation(len(candidates))
-    for index in order:
-        y, x = candidates[index]
-        if _can_grow(y, x, urban, terrain, scenario, rng):
-            urban[y, x] = True
-            return int(y), int(x)
-    return None
+    def _expandir_borda(instancia, urbano, gerador):
+        """Tenta ocupar células livres na vizinhança do tecido urbano atual."""
+        fronteira = (
+            ndimage.binary_dilation(urbano, structure=instancia.conectividade)
+            & ~urbano
+        )
+        candidatas = numpy.argwhere(fronteira)
+        gerador.shuffle(candidatas)
 
+        for coordenada_y, coordenada_x in candidatas:
+            if (
+                gerador.random() < instancia.expansao / 100
+                and instancia._pode_crescer(
+                    coordenada_y, coordenada_x, urbano, gerador
+                )
+            ):
+                urbano[coordenada_y, coordenada_x] = True
 
-def _grow_edges(urban, terrain, scenario, rng):
-    frontier = ndimage.binary_dilation(urban, structure=FOUR_CONNECTED) & ~urban
-    cells = np.argwhere(frontier)
-    rng.shuffle(cells)
+    def _expandir_estradas(instancia, urbano, gerador):
+        """Estimula crescimento da borda urbana próxima às rodovias sintéticas."""
+        atracao = instancia.cenario["atracao_rodoviaria"]
+        if atracao <= 0:
+            return
 
-    for y, x in cells:
-        if rng.random() < SPREAD / 100 and _can_grow(y, x, urban, terrain, scenario, rng):
-            urban[y, x] = True
+        fronteira_urbana = (
+            ndimage.binary_dilation(urbano, structure=instancia.conectividade)
+            & ~urbano
+        )
+        zona_rodoviaria = ndimage.binary_dilation(
+            instancia.terreno["rodovias"], iterations=2
+        )
+        candidatas = numpy.argwhere(fronteira_urbana & zona_rodoviaria)
+        if not len(candidatas):
+            return
 
-
-def _grow_near_roads(urban, terrain, scenario, rng):
-    attraction = scenario["road_attraction"]
-    if attraction <= 0:
-        return
-
-    urban_fringe = ndimage.binary_dilation(urban, structure=FOUR_CONNECTED) & ~urban
-    road_zone = ndimage.binary_dilation(terrain["roads"], iterations=2)
-    candidates = np.argwhere(urban_fringe & road_zone)
-    if not len(candidates):
-        return
-
-    attempts = max(1, round(attraction * 3))
-    for index in rng.permutation(len(candidates))[:attempts]:
-        y, x = candidates[index]
-        if rng.random() < attraction and _can_grow(y, x, urban, terrain, scenario, rng):
-            urban[y, x] = True
-
-
-def simulate_growth(terrain, scenario, years=20, rng=None):
-    """Simula anos de crescimento e devolve os mapas do ano zero até o final."""
-    if years < 1:
-        raise ValueError("years deve ser pelo menos 1.")
-    if rng is None:
-        rng = np.random.default_rng(42)
-
-    urban = terrain["urban_initial"].copy()
-    history = [urban.copy()]
-
-    for _ in range(years):
-        spontaneous_attempts = max(1, round(DIFFUSION / 25))
-        for _ in range(spontaneous_attempts):
-            center = _add_random_valid_cell(urban, terrain, scenario, rng)
-            if center is not None and rng.random() < BREED / 100:
-                y, x = center
-                neighbors = [
-                    (y + dy, x + dx)
-                    for dy, dx in NEIGHBORS
-                    if 0 <= y + dy < urban.shape[0] and 0 <= x + dx < urban.shape[1]
-                ]
-                rng.shuffle(neighbors)
-                for ny, nx in neighbors:
-                    if _can_grow(ny, nx, urban, terrain, scenario, rng):
-                        urban[ny, nx] = True
-                        break
-
-        _grow_edges(urban, terrain, scenario, rng)
-        _grow_near_roads(urban, terrain, scenario, rng)
-        history.append(urban.copy())
-
-    return history
+        tentativas = max(1, round(atracao * 3))
+        for indice in gerador.permutation(len(candidatas))[:tentativas]:
+            coordenada_y, coordenada_x = candidatas[indice]
+            if gerador.random() < atracao and instancia._pode_crescer(
+                coordenada_y, coordenada_x, urbano, gerador
+            ):
+                urbano[coordenada_y, coordenada_x] = True

@@ -1,127 +1,176 @@
-"""Ponto de entrada para os experimentos SLEUTH sintéticos."""
+"""Ponto de entrada dos experimentos urbanos sintéticos."""
 
 import argparse
 from pathlib import Path
 
-import numpy as np
-import pandas as pd
+import pandas
 
-from graficos import generate_figures
-from metricas import urban_metrics, validate_metrics
-from modelo_sleuth import SCENARIOS, simulate_growth
-from terreno import generate_terrain
-
-
-DEFAULT_SEED = 42
-DEFAULT_GRID_SIZE = 128
-DEFAULT_ITERATIONS = 3
-DEFAULT_YEARS = 20
-SNAPSHOT_INTERVAL = 5
+from graficos import GeradorGraficos
+from metricas import MetricasEspaciais
+from modelo_sleuth import ModeloSleuth
+from terreno import TerrenoSintetico
 
 
-def parse_args():
-    parser = argparse.ArgumentParser(
-        description="Simula crescimento urbano sintético com um autômato celular inspirado no SLEUTH."
-    )
-    parser.add_argument("--seed", type=int, default=DEFAULT_SEED, help=f"Semente aleatória (padrão: {DEFAULT_SEED}).")
-    parser.add_argument(
-        "--grid-size",
-        type=int,
-        default=DEFAULT_GRID_SIZE,
-        help=f"Lado da grade quadrada (padrão: {DEFAULT_GRID_SIZE}; mínimo: 32).",
-    )
-    parser.add_argument(
-        "--iterations",
-        type=int,
-        default=DEFAULT_ITERATIONS,
-        help=f"Repetições por cenário (padrão: {DEFAULT_ITERATIONS}).",
-    )
-    parser.add_argument(
-        "--scenario",
-        nargs="+",
-        choices=tuple(SCENARIOS),
-        default=None,
-        help="Cenários a executar; sem esta opção, executa todos.",
-    )
-    parser.add_argument(
-        "--output-dir",
-        type=Path,
-        default=Path("."),
-        help="Diretório-base de saída (padrão: diretório atual).",
-    )
-    args = parser.parse_args()
-    if args.grid_size < 32:
-        parser.error("--grid-size deve ser pelo menos 32.")
-    if args.iterations < 1:
-        parser.error("--iterations deve ser pelo menos 1.")
-    if args.scenario and len(set(args.scenario)) != len(args.scenario):
-        parser.error("--scenario não deve conter nomes repetidos.")
-    return args
+class ExperimentoSleuth:
+    """Coordena parâmetros, cenários, simulações, métricas e arquivos gerados."""
 
+    def __init__(instancia, argumentos):
+        """Prepara os parâmetros compartilhados e os componentes do experimento."""
+        instancia.argumentos = argumentos
+        instancia.anos = 20
+        instancia.intervalo_retrato = 5
+        instancia.terreno = TerrenoSintetico(
+            tamanho_grade=argumentos.tamanho_grade,
+            semente=argumentos.semente,
+        ).gerar()
+        instancia.metricas = MetricasEspaciais()
+        instancia.gerador_graficos = GeradorGraficos(
+            cenarios=ModeloSleuth.CENARIOS,
+            duracao_quadro=2000,
+        )
 
-def run_experiments(args):
-    validate_metrics()
-    terrain = generate_terrain(args.grid_size, args.seed)
-    scenario_names = args.scenario or list(SCENARIOS)
-    snapshot_years = list(range(0, DEFAULT_YEARS + 1, SNAPSHOT_INTERVAL))
-    if snapshot_years[-1] != DEFAULT_YEARS:
-        snapshot_years.append(DEFAULT_YEARS)
-    rows = []
-    snapshots_by_scenario = {}
+    @staticmethod
+    def ler_argumentos():
+        """Define e interpreta as opções do terminal em português."""
+        analisador = argparse.ArgumentParser(
+            description=(
+                "Simula crescimento urbano sintético com autômato celular "
+                "inspirado no SLEUTH."
+            )
+        )
+        analisador.add_argument(
+            "--semente",
+            "--seed",
+            dest="semente",
+            type=int,
+            default=42,
+            help="Semente aleatória (padrão: 42).",
+        )
+        analisador.add_argument(
+            "--tamanho-grade",
+            "--grid-size",
+            dest="tamanho_grade",
+            type=int,
+            default=128,
+            help="Lado da grade quadrada, mínimo 32 (padrão: 128).",
+        )
+        analisador.add_argument(
+            "--iteracoes",
+            "--iterations",
+            dest="iteracoes",
+            type=int,
+            default=3,
+            help="Repetições por cenário (padrão: 3).",
+        )
+        analisador.add_argument(
+            "--cenario",
+            "--scenario",
+            dest="cenario",
+            nargs="+",
+            choices=tuple(ModeloSleuth.CENARIOS),
+            default=None,
+            help="Cenários a executar; sem esta opção, executa todos.",
+        )
+        analisador.add_argument(
+            "--diretorio-saida",
+            "--output-dir",
+            dest="diretorio_saida",
+            type=Path,
+            default=Path("."),
+            help="Diretório-base de saída (padrão: diretório atual).",
+        )
+        argumentos = analisador.parse_args()
+        if argumentos.tamanho_grade < 32:
+            analisador.error("--tamanho-grade deve ser pelo menos 32.")
+        if argumentos.iteracoes < 1:
+            analisador.error("--iteracoes deve ser pelo menos 1.")
+        if argumentos.cenario and len(set(argumentos.cenario)) != len(
+            argumentos.cenario
+        ):
+            analisador.error("--cenario não deve conter nomes repetidos.")
+        return argumentos
 
-    for scenario_name in scenario_names:
-        scenario = SCENARIOS[scenario_name]
-        for repetition in range(args.iterations):
-            rng = np.random.default_rng(args.seed + repetition)
-            history = simulate_growth(terrain, scenario, years=DEFAULT_YEARS, rng=rng)
-            if repetition == 0:
-                snapshots_by_scenario[scenario_name] = {
-                    year: history[year] for year in snapshot_years
-                }
-            for year, urban in enumerate(history):
-                rows.append(
-                    {
-                        "scenario": scenario_name,
-                        "scenario_label": scenario["label"],
-                        "repetition": repetition + 1,
-                        "year": year,
-                        **urban_metrics(urban),
-                    }
+    def executar(instancia):
+        """Valida as métricas, roda os cenários e persiste dados e figuras."""
+        instancia.metricas.validar()
+        resultados, instantaneos = instancia._executar_simulacoes()
+        diretorio_resultados = instancia.argumentos.diretorio_saida / "resultados"
+        diretorio_figuras = instancia.argumentos.diretorio_saida / "figuras"
+        diretorio_resultados.mkdir(parents=True, exist_ok=True)
+        resultados.to_csv(
+            diretorio_resultados / "simulacoes.csv", index=False
+        )
+        resumo = instancia._criar_resumo(resultados)
+        resumo.to_csv(diretorio_resultados / "resumo.csv", index=False)
+        instancia.gerador_graficos.gerar(
+            resultados,
+            instantaneos,
+            diretorio_figuras,
+        )
+
+        print(f"Simulações concluídas: {len(resultados)} observações.")
+        print(f"Resumo salvo em: {diretorio_resultados / 'resumo.csv'}")
+        print(f"Figuras salvas em: {diretorio_figuras}")
+        print(
+            "GIF comparativo salvo em: "
+            f"{diretorio_figuras / 'evolucao_comparativa.gif'}"
+        )
+        print(resumo.to_string(index=False))
+
+    def _executar_simulacoes(instancia):
+        """Executa repetições por cenário e coleta métricas e mapas de checkpoint."""
+        cenarios = instancia.argumentos.cenario or list(ModeloSleuth.CENARIOS)
+        anos_retrato = list(
+            range(0, instancia.anos + 1, instancia.intervalo_retrato)
+        )
+        if anos_retrato[-1] != instancia.anos:
+            anos_retrato.append(instancia.anos)
+        linhas = []
+        instantaneos = {}
+
+        for nome_cenario in cenarios:
+            for repeticao in range(instancia.argumentos.iteracoes):
+                modelo = ModeloSleuth(
+                    terreno=instancia.terreno,
+                    cenario=nome_cenario,
+                    semente=instancia.argumentos.semente + repeticao,
                 )
+                historico = modelo.simular(anos=instancia.anos)
+                if repeticao == 0:
+                    instantaneos[nome_cenario] = {
+                        ano: historico[ano] for ano in anos_retrato
+                    }
+                for ano, mapa_urbano in enumerate(historico):
+                    linhas.append(
+                        {
+                            "cenario": nome_cenario,
+                            "rotulo_cenario": modelo.cenario["rotulo"],
+                            "repeticao": repeticao + 1,
+                            "ano": ano,
+                            **instancia.metricas.calcular(mapa_urbano),
+                        }
+                    )
+        return pandas.DataFrame(linhas), instantaneos
 
-    results = pd.DataFrame(rows)
-    output_dir = args.output_dir
-    results_dir = output_dir / "resultados"
-    figures_dir = output_dir / "figuras"
-    results_dir.mkdir(parents=True, exist_ok=True)
-    results.to_csv(results_dir / "simulacoes.csv", index=False)
-
-    final_year = results[results["year"] == DEFAULT_YEARS]
-    summary = final_year.groupby(["scenario", "scenario_label"], as_index=False).agg(
-        urban_cells_mean=("urban_cells", "mean"),
-        urban_cells_std=("urban_cells", "std"),
-        urban_fraction_mean=("urban_fraction", "mean"),
-        urban_fraction_std=("urban_fraction", "std"),
-        cluster_count_mean=("cluster_count", "mean"),
-        largest_cluster_fraction_mean=("largest_cluster_fraction", "mean"),
-        box_dimension_mean=("box_dimension", "mean"),
-        box_dimension_std=("box_dimension", "std"),
-    )
-    summary = summary.fillna(0)
-    summary.to_csv(results_dir / "resumo.csv", index=False)
-    generate_figures(results, snapshots_by_scenario, figures_dir)
-    return results, summary
-
-
-def main():
-    args = parse_args()
-    results, summary = run_experiments(args)
-    print(f"Simulações concluídas: {len(results)} observações.")
-    print(f"Resumo final salvo em: {args.output_dir / 'resultados' / 'resumo.csv'}")
-    print(f"Gráficos salvos em: {args.output_dir / 'figuras'}")
-    print(f"GIF comparativo salvo em: {args.output_dir / 'figuras' / 'evolucao_comparativa.gif'}")
-    print(summary.to_string(index=False))
+    def _criar_resumo(instancia, resultados):
+        """Agrega médias e desvios-padrão das métricas no último ano."""
+        resultados_finais = resultados[
+            resultados["ano"] == instancia.anos
+        ]
+        resumo = resultados_finais.groupby(
+            ["cenario", "rotulo_cenario"], as_index=False
+        ).agg(
+            media_celulas_urbanas=("celulas_urbanas", "mean"),
+            desvio_celulas_urbanas=("celulas_urbanas", "std"),
+            media_fracao_urbana=("fracao_urbana", "mean"),
+            desvio_fracao_urbana=("fracao_urbana", "std"),
+            media_quantidade_clusters=("quantidade_clusters", "mean"),
+            media_fracao_maior_cluster=("fracao_maior_cluster", "mean"),
+            media_dimensao_box=("dimensao_box", "mean"),
+            desvio_dimensao_box=("dimensao_box", "std"),
+        )
+        return resumo.fillna(0)
 
 
 if __name__ == "__main__":
-    main()
+    ExperimentoSleuth(ExperimentoSleuth.ler_argumentos()).executar()
